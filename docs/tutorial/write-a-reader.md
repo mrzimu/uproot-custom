@@ -10,7 +10,7 @@ By the end of this page you will have three pieces:
 
 | Piece | What it does |
 | ----- | ------------ |
-| a `@reader` class | declares the buffers and decodes one entry of `TOverrideStreamer` |
+| a `Reader` subclass | declares the buffers and decodes one entry of `TOverrideStreamer` |
 | a `Factory` | matches the class, builds the reader, and turns the buffers into an awkward record |
 | a registration block | adds the factory to `registered_factories` and claims the branch with `claim` |
 
@@ -181,15 +181,14 @@ Return an `awkward.forms.Form` that describes the data layout. This is used for 
 
 ## The Detree reader
 
-A Detree reader is a class decorated with `@reader` that inherits from `Reader` and declares what it produces:
+Inherit from `Reader`, declare the output buffers, and implement `read` and `data`. Python checks the reader contract as soon as you define the class.
 
 ```python
 import numpy as np
 
-from uproot_custom.detree import Buffer, Reader, reader
+from uproot_custom.detree import Buffer, Reader
 
 
-@reader
 class OverrideStreamerReader(Reader):
     ints = Buffer("i")
     doubles = Buffer("d")
@@ -319,10 +318,9 @@ class TArrayFactory(Factory):
 ```python
 import numpy as np
 
-from uproot_custom.detree import Buffer, Const, Reader, reader
+from uproot_custom.detree import Buffer, Const, Reader
 
 
-@reader
 class TArrayReader(Reader):
     typecode = Const("i", type=str, choices=("b", "B", "h", "H", "i", "I", "q", "Q", "f", "d"))
     offsets = Buffer("q", init=(0,), kind="offsets")
@@ -391,7 +389,7 @@ This can be a per-branch decision. The backend is a runtime choice and the reade
 | ------------ | ----------- | --- |
 | `ReaderContractError: <Class>.<method>: line N: Try cannot be compiled` | a read path breaks the subset, at class definition time — so importing your module fails | rewrite the read path, or take the Python + C++ route |
 | `ReaderContractError: ... source is not available; readers must live in a .py file` | the reader was defined in a notebook or a REPL | move it into a module |
-| `UnsupportedNode: <Class> must be decorated with @reader at root` | `build_detree_reader` returned a class without `@reader` | decorate it |
+| `ReaderContractError: <Class>: a reader must define read()` | the class has no implementation of `read` | implement `read(self, stream)` or declare an [abstract base](../reference/detree-dsl.md#abstract-readers) |
 | `UnsupportedNode: ... line N: ...` | a construct the per-method check did not catch, found while compiling | rewrite it, or take the Python + C++ route |
 | `detree.spec.errors.AssertionFailed: <your message> function=... ip=... cursor=...` | an `assert` in a read path failed, or a `with stream.check_nbytes():` block did not consume its byte count | the message is yours; a frame message ends with `(expected N, got M)`, and `cursor` says how far the read got |
 | `detree.spec.errors.InvalidByteCount: fNBytes=... lacks kByteCountMask` | the read is out of step with the bytes, usually a header consumed in the wrong place | compare against the raw bytes and check the field before it |

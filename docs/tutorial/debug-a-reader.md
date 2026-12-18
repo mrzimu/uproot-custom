@@ -4,7 +4,7 @@ A Detree reader has two executors: the compiler's Python interpreter (`uproot_cu
 
 ## Compile the reader without a file
 
-Compile the reader directly to catch contract and subset errors before opening a file:
+Defining a concrete `Reader` subclass checks its contract. To catch any remaining compilation errors before opening a file, compile an instance directly.
 
 ```python
 from uproot_custom.detree.compiler.frontend import compile_reader, describe_reader

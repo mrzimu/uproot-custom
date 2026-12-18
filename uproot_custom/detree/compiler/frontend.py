@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import ast
-import inspect
 import os
-import textwrap
 from collections.abc import Generator
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Callable, Literal
+from typing import Literal
 
 from detree import compile as detree_compile
 from detree.ir import nodes
@@ -16,7 +14,16 @@ from detree.spec.isa import BufferKind, Op, Typecode, typecode_size
 from uproot_custom.consts import TYPECODE
 from uproot_custom.detree.bufferproxy import BufferProxy
 from uproot_custom.detree.compiler.ir_builder import IRFunctionBuilder
-from uproot_custom.detree.decl import Buffer, Child, ChildList, Const, Reader, State
+from uproot_custom.detree.decl import (
+    Buffer,
+    Child,
+    ChildList,
+    Const,
+    Reader,
+    ReaderContractError,
+    State,
+    _method_tree,
+)
 from uproot_custom.detree.stream import COUNTED_CONTEXT
 
 if not hasattr(nodes, "FNBegin"):  # pragma: no cover - depends on the installed detree-vm
@@ -391,18 +398,6 @@ class _Compiler:
         return detree_compile(self.program)
 
 
-def _source_of(function: Callable):
-    try:
-        source = textwrap.dedent(inspect.getsource(function))
-    except (OSError, TypeError) as err:
-        raise _Unsupported(f"source is not available ({err})") from None
-
-    tree = ast.parse(source)
-    if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
-        raise _Unsupported("not a plain function definition")
-    return source, tree.body[0]
-
-
 class _MethodEmitter:
     """
     Translate one Python method body into bytecode.
@@ -437,32 +432,21 @@ class _MethodEmitter:
 
     # -- entry ------------------------------------------------------------
     def emit(self):
-        function: Callable = getattr(self.cls, self.method)
+        # Entry points were checked at class creation. Helpers are first
+        # discovered here when a compiled method calls them.
+        try:
+            tree = _method_tree(self.cls, self.method)
+        except ReaderContractError as err:
+            raise UnsupportedNode(str(err), self.path) from None
 
-        # check whether the method is overridden
-        if function is getattr(Reader, self.method, None):
-            return False
-
-        # check the function signature for expected arguments (self, stream[, arg])
-        _source, tree = _source_of(function)
         arity = len(tree.args.args) - 2
-        if arity not in (0, 1):
-            raise _Unsupported(
-                f"{self.cls.__name__}.{self.method}: expected (self, stream[, arg])"
-            )
-
-        if len(tree.args.args) < 2 or tree.args.args[1].arg != "stream":
-            raise _Unsupported(
-                f"{self.cls.__name__}.{self.method}: second argument must be stream"
-            )
-
         self.fn = self.compiler.new_function(
             self.path,
             self.method,
             arity,
             param=None if arity == 0 else tree.args.args[2].arg,
         )
-        self.globals = function.__globals__
+        self.globals = getattr(self.cls, self.method).__globals__
 
         if arity == 1:
             param_name = tree.args.args[2].arg
@@ -1338,7 +1322,7 @@ def compile_reader(reader):
     for path, node in _walk(reader):
         if not type(node).__dict__.get("__reader_checked__", False):
             raise UnsupportedNode(
-                f"{type(node).__name__} must be decorated with @reader", path
+                f"{type(node).__name__} is not a concrete, validated Reader", path
             )
 
     compiler = _Compiler(reader)

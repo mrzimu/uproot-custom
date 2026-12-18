@@ -14,10 +14,10 @@ my_project/
     └── my_module/
         ├── __init__.py       # registers the factories and target branches
         ├── factories.py      # Factory subclasses
-        └── readers.py        # @reader classes
+        └── readers.py        # Reader subclasses
 ```
 
-Readers must live in a `.py` file inside an importable module: the compiler re-reads their source, so a reader defined in a notebook or a REPL is refused. Splitting readers and factories into separate modules is a convention, not a requirement.
+Put readers in an importable `.py` file so that `Reader` can inspect their source at class definition time. You can keep readers and factories together in one module.
 
 If you later add [C++ readers](../advanced/cpp-reader.md), the package grows a `cpp/` directory and a build backend; the Python modules stay as they are.
 
@@ -43,7 +43,7 @@ Python changes take effect immediately. If you have C++ sources, re-run `pip ins
 
 2. **Survey built-in code** — review the built-in factories and readers in Uproot-custom for patterns you can reuse or subclass.
 
-3. **Implement** — write your `Factory` and `@reader` classes following [](write-a-reader.md).
+3. **Implement** — write your `Factory` and `Reader` subclasses following [](write-a-reader.md).
 
 4. **Register** — obtain the object-path of the target branch and pass it to `uproot_custom.claim()` before that branch's interpretation is first computed (see [get started](../getting-started.md#step-2-register-the-branch)). Registering at import time, in `__init__.py`, is the usual place.
 

@@ -42,7 +42,6 @@ from uproot_custom.detree.decl import (
     Reader,
     State,
     Stream,
-    reader,
 )
 
 #: primitive leaves the frontend may build.  Only the fixed-width codes the VM
@@ -56,7 +55,6 @@ _PRIMITIVE_TYPECODES = ("b", "B", "h", "H", "i", "I", "q", "Q", "f", "d")
 # declaration is what ``Reader.__init_subclass__`` consumes and removes.
 
 
-@reader
 class PrimitiveReader(Reader):
     """
     A leaf of a built-in type; the value is read into a buffer of its own.
@@ -72,7 +70,6 @@ class PrimitiveReader(Reader):
         return np.asarray(self.values)
 
 
-@reader
 class TObjectReader(Reader):
     """
     The `TObject` base, read for its header and (optionally) its bytes.
@@ -147,7 +144,6 @@ class TObjectReader(Reader):
         )
 
 
-@reader
 class TStringReader(Reader):
     """
     A length-prefixed byte string: `TString`, or a header-less one.
@@ -202,7 +198,6 @@ class TStringReader(Reader):
         return np.asarray(self.offsets), np.asarray(self.chars)
 
 
-@reader
 class STLStringReader(Reader):
     """
     A `std::string`, which keeps its size before the characters.
@@ -258,7 +253,6 @@ class STLStringReader(Reader):
         return np.asarray(self.offsets), np.asarray(self.chars)
 
 
-@reader
 class TArrayReader(Reader):
     """
     A `TArray`/`std::array`: a `uint32` size then a bulk read.
@@ -277,7 +271,6 @@ class TArrayReader(Reader):
         return np.asarray(self.offsets), np.asarray(self.values)
 
 
-@reader
 class STLSeqReader(Reader):
     """
     A sequence-like STL container (`vector`, `list`, `set`, ...).
@@ -344,7 +337,6 @@ class STLSeqReader(Reader):
         return np.asarray(self.offsets), self.element.data()
 
 
-@reader
 class STLMapReader(Reader):
     """
     A mapping-like STL container; keys and values are separate buffers.
@@ -415,7 +407,6 @@ class STLMapReader(Reader):
         return np.asarray(self.offsets), self.key.data(), self.value.data()
 
 
-@reader
 class GroupReader(Reader):
     """
     Several readers over one object, in declaration order.
@@ -437,7 +428,6 @@ class GroupReader(Reader):
         return [element.data() for element in self.elements]
 
 
-@reader
 class AnyClassReader(Reader):
     """
     Any object framed by its byte count, which the read must consume exactly.
@@ -499,7 +489,6 @@ class AnyClassReader(Reader):
         return [element.data() for element in self.elements]
 
 
-@reader
 class AnyPointerReader(Reader):
     """
     A pointer written by `TBuffer::WriteObjectAny`.
@@ -573,7 +562,6 @@ class AnyPointerReader(Reader):
         return self.element.data(), np.asarray(self.object_indexes)
 
 
-@reader
 class CStyleArrayReader(Reader):
     """
     A C-style array, sized by the streamer info or by the entry boundary.
@@ -608,7 +596,6 @@ class CStyleArrayReader(Reader):
         return np.asarray(self.offsets), self.element.data()
 
 
-@reader
 class EmptyReader(Reader):
     """
     Reads nothing; used where a member's value is not wanted.

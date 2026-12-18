@@ -7,14 +7,14 @@ from __future__ import annotations
 import detree
 import pytest
 
-from uproot_custom.detree import builtin
+from uproot_custom.detree import builtin, decl, reader
 from uproot_custom.detree.compiler import frontend
 from uproot_custom.detree.compiler.frontend import (
     UnsupportedNode,
     compile_reader,
     describe_reader,
 )
-from uproot_custom.detree.decl import Buffer, Reader, State, reader
+from uproot_custom.detree.decl import Buffer, Reader, State
 
 
 def _prim(name="p", typecode="i"):
@@ -39,13 +39,6 @@ READERS = {
     "cstyle_jagged": lambda: builtin.CStyleArrayReader("c", flat_size=-1, element=_prim("e")),
     "empty": lambda: builtin.EmptyReader("e"),
 }
-
-
-class _Undecorated(Reader):
-    values = Buffer("i")
-
-    def read(self, stream):
-        self.values.append(stream.read_int32())
 
 
 def _ops_of(raw, name):
@@ -148,14 +141,50 @@ def test_compile_reader_delegates_to_detree_compile(monkeypatch):
     assert isinstance(calls[0], detree.ir.nodes.Program)
 
 
-def test_an_undecorated_reader_is_refused():
-    with pytest.raises(UnsupportedNode, match="@reader"):
-        compile_reader(_Undecorated("x"))
+def test_validation_and_compilation_share_one_parse_per_method(monkeypatch):
+    sources = []
+    getsource = decl.inspect.getsource
+
+    def record_source(function):
+        sources.append(function)
+        return getsource(function)
+
+    monkeypatch.setattr(decl.inspect, "getsource", record_source)
+
+    class _Base(Reader, abstract=True):
+        values = Buffer("i")
+
+        def read(self, stream):
+            self.values.append(stream.read_int32())
+
+    class _Concrete(_Base):
+        def data(self):
+            return self.values
+
+    @reader
+    class _Legacy(_Concrete):
+        pass
+
+    assert sources == [_Base.read]
+    raw, _ = compile_reader(_Concrete("x"))
+    assert compile_reader(_Legacy("x"))[0] == raw
+    assert sources == [_Base.read]
+
+
+def test_bad_helper_signature_is_reported_as_unsupported_node():
+    class _BadHelper(builtin.PrimitiveReader):
+        def read(self, stream):
+            self._helper(stream)
+
+        def _helper(self, stream, *, required):
+            pass
+
+    with pytest.raises(UnsupportedNode, match=r"_BadHelper._helper: expected .* at root"):
+        compile_reader(_BadHelper("x"))
 
 
 # -- counted regions -----------------------------------------------------------
 def test_the_counted_context_compiles_to_a_frame_pair():
-    @reader
     class _Counted(Reader):
         values = Buffer("i")
 
@@ -174,7 +203,6 @@ def test_the_counted_context_compiles_to_a_frame_pair():
 
 
 def test_the_explicit_pair_compiles_to_a_frame_and_a_cursor_check():
-    @reader
     class _Pair(Reader):
         values = Buffer("i")
 
@@ -197,7 +225,6 @@ def test_the_explicit_pair_compiles_to_a_frame_and_a_cursor_check():
 
 
 def test_a_return_inside_a_counted_region_is_refused():
-    @reader
     class _EarlyReturn(Reader):
         values = Buffer("i")
 
@@ -215,7 +242,6 @@ def test_a_return_inside_a_counted_region_is_refused():
 
 
 def test_check_nbytes_end_without_a_start_is_refused():
-    @reader
     class _Orphan(Reader):
         values = Buffer("i")
 
@@ -230,7 +256,6 @@ def test_check_nbytes_end_without_a_start_is_refused():
 
 
 def test_check_nbytes_start_is_refused_in_a_condition():
-    @reader
     class _Conditional(Reader):
         values = Buffer("i")
 
@@ -247,7 +272,6 @@ def test_check_nbytes_start_is_refused_in_a_condition():
 
 # -- strings -------------------------------------------------------------------
 def test_read_tstring_compiles_to_one_opcode():
-    @reader
     class _TString(Reader):
         value = State(str, "")
 
@@ -264,7 +288,6 @@ def test_read_tstring_compiles_to_one_opcode():
 
 
 def test_a_tstring_can_be_compared_with_a_name():
-    @reader
     class _Named(Reader):
         value = State(str, "")
         values = Buffer("i")
@@ -284,7 +307,6 @@ def test_a_tstring_can_be_compared_with_a_name():
 
 
 def test_skip_tstring_compiles_to_one_opcode():
-    @reader
     class _Skipped(Reader):
         values = Buffer("i")
 
@@ -307,7 +329,6 @@ def test_a_discarded_read_compiles_to_its_skip(monkeypatch):
     # Asserted unoptimized: the optimizer fuses a skip into the read after it.
     monkeypatch.setenv("DETREE_OPT", "0")
 
-    @reader
     class _Discarded(Reader):
         values = Buffer("i")
 

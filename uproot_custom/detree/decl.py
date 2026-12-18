@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 import textwrap
 from typing import Literal
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
@@ -15,7 +17,7 @@ from uproot_custom.detree.stream import COUNTED_CONTEXT, Stream
 # -- Fields ----------------------------------------------------------------------
 class ReaderContractError(TypeError):
     """
-    A reader class violates the contract `reader` enforces.
+    A reader class violates the contract enforced by ``Reader``.
     """
 
 
@@ -231,10 +233,18 @@ class ChildDict(_Field):
 
 # -- Reader ----------------------------------------------------------------------
 class Reader:
+    """
+    Base for declarative Detree readers.
+
+    Concrete subclasses are checked at definition time. Use
+    ``class Base(Reader, abstract=True)`` to share fields or methods
+    and defer method checks until a concrete subclass is defined.
+    """
+
     __fields__: tuple[_Field, ...] = ()
     __reader_checked__ = False
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, *, abstract: bool = False, **kwargs):
         super().__init_subclass__(**kwargs)
 
         # fetch the closest ancestor's fields
@@ -257,27 +267,29 @@ class Reader:
                 declared.append(value)
                 delattr(cls, name)
 
-        # combine ancestor's fields with the declared fields, override any with the same name
+        # Preserve declaration order across the inheritance chain.
         names = {f.name for f in declared} | inherited_names
         fields = inherited + tuple(declared)
 
-        for bad in (
-            "read",
-            "data",
-            "read_bare",
-            "read_many",
-            "read_many_bare",
-            "read_until",
-            "read_many_memberwise",
-        ):
+        for bad in (*_ALLOWED_ARITY, "data"):
             if bad in names:
                 raise ReaderContractError(
                     f"{cls.__name__}.{bad}: a field cannot share the name of a method"
                 )
 
         cls.__fields__ = fields
+        # A subclass must never inherit its parent's validation status.
+        cls.__reader_checked__ = False
+        _check_class_attributes(cls)
+        if not abstract:
+            _validate_methods(cls)
+            cls.__reader_checked__ = True
 
     def __init__(self, name: str, **values):
+        if not type(self).__dict__.get("__reader_checked__", False):
+            raise ReaderContractError(
+                f"{type(self).__name__}: cannot instantiate abstract reader"
+            )
         self.name = name
 
         for field in self.__fields__:
@@ -392,7 +404,7 @@ class Reader:
         return f"<{type(self).__name__} {self.name!r}>"
 
 
-# -- the decorator --------------------------------------------------------
+# -- Reader contract ------------------------------------------------------
 _ALLOWED_ARITY = {
     "read": 2,
     "read_bare": 2,
@@ -436,39 +448,49 @@ def _holds_undecl_readers(value):
     return False
 
 
-def _check_signature(cls, method, function, arity):
-    tree = _parse(cls, method, function)
-    args = tree.args.args
-    if len(args) != arity:
-        raise ReaderContractError(
-            f"{cls.__name__}.{method}: expected (self, stream"
-            f"{', argument' if arity == 3 else ''})"
-        )
-    if args[1].arg != "stream":
-        raise ReaderContractError(
-            f"{cls.__name__}.{method}: second argument must be named stream"
-        )
+# The frontend only reads these trees. Key by the actual function so that
+# inherited methods share a parse and temporary reader classes can be collected.
+_METHOD_TREES: WeakKeyDictionary = WeakKeyDictionary()
 
 
-def _parse(cls, method, function):
-    tree = _parse_source(function)
+def _method_tree(cls, method: str) -> ast.FunctionDef:
+    """Resolve an entry point or helper and check its compiled calling convention."""
+    function = inspect.getattr_static(cls, method)
+    where = f"{cls.__name__}.{method}"
+    if not inspect.isfunction(function):
+        raise ReaderContractError(f"{where}: expected an instance method")
+
+    tree = _METHOD_TREES.get(function)
     if tree is None:
-        raise ReaderContractError(
-            f"{cls.__name__}.{method}: source is not available; "
-            "readers must live in a .py file"
-        )
+        try:
+            source = textwrap.dedent(inspect.getsource(function))
+        except (OSError, TypeError):
+            raise ReaderContractError(
+                f"{where}: source is not available; readers must live in a .py file"
+            ) from None
+        body = ast.parse(source).body
+        if not body or not isinstance(body[0], ast.FunctionDef):
+            raise ReaderContractError(f"{where}: expected a plain function definition")
+        tree = _METHOD_TREES[function] = body[0]
+
+    # A function may serve different roles in different readers. Check the
+    # signature for this role even when the syntax tree is shared.
+    args = tree.args
+    arity = _ALLOWED_ARITY.get(method)
+    allowed = (2, 3) if arity is None else (arity,)
+    if (
+        len(args.args) not in allowed
+        or args.posonlyargs
+        or args.kwonlyargs
+        or args.vararg
+        or args.kwarg
+        or args.args[0].arg != "self"
+    ):
+        extra = {2: "", 3: ", argument", None: "[, argument]"}[arity]
+        raise ReaderContractError(f"{where}: expected (self, stream{extra})")
+    if args.args[1].arg != "stream":
+        raise ReaderContractError(f"{where}: second argument must be named stream")
     return tree
-
-
-def _parse_source(function):
-    try:
-        source = textwrap.dedent(inspect.getsource(function))
-    except (OSError, TypeError):
-        return None
-    tree = ast.parse(source)
-    if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
-        return None
-    return tree.body[0]
 
 
 def _is_counted_with(node) -> bool:
@@ -496,10 +518,7 @@ def _is_counted_with(node) -> bool:
     )
 
 
-def _lint(cls, method, function):
-    tree = _parse_source(function)
-    if tree is None:
-        return
+def _lint(cls, method, tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.With) and _is_counted_with(node):
             continue
@@ -532,7 +551,7 @@ def _assigned_self_names(tree):
     return names
 
 
-def _check_assignments(cls, method, function):
+def _check_assignments(cls, method, tree):
     """
     A read path may only assign to a declared `State`.
 
@@ -541,9 +560,6 @@ def _check_assignments(cls, method, function):
     state slot is one.  A plain class attribute is fine everywhere else -- it is
     simply not visible to the compiled code.
     """
-    tree = _parse_source(function)
-    if tree is None:
-        return
     states = {f.name for f in cls.__fields__ if isinstance(f, State)}
     for assigned in _assigned_self_names(tree):
         if assigned in states:
@@ -555,23 +571,11 @@ def _check_assignments(cls, method, function):
         )
 
 
-def reader(cls):
-    """
-    Class decorator enforcing the reader contract.
-    """
-    if not isinstance(cls, type) or not issubclass(cls, Reader):
-        raise TypeError(f"@reader expects a Reader subclass, got {cls!r}")
-
-    if "__init__" in cls.__dict__:
+def _check_class_attributes(cls):
+    if inspect.getattr_static(cls, "__init__") is not Reader.__init__:
         raise ReaderContractError(
             f"{cls.__name__}: do not override __init__; declare fields instead"
         )
-
-    if cls.read is Reader.read:
-        raise ReaderContractError(f"{cls.__name__}: a reader must define read()")
-
-    if cls.data is Reader.data:
-        raise ReaderContractError(f"{cls.__name__}: a reader must define data()")
 
     for name, value in vars(cls).items():
         if name.startswith("__") and name.endswith("__"):
@@ -583,14 +587,39 @@ def reader(cls):
                 "attribute; declare it with Child() or ChildList()"
             )
 
-    for method, arity in _ALLOWED_ARITY.items():
-        function = cls.__dict__.get(method)
-        if function is None:
+
+def _validate_methods(cls):
+    if cls.read is Reader.read:
+        raise ReaderContractError(f"{cls.__name__}: a reader must define read()")
+    if cls.data is Reader.data:
+        raise ReaderContractError(f"{cls.__name__}: a reader must define data()")
+
+    # data() runs in Python. Check the call without evaluating annotations,
+    # which can refer to the class currently being defined.
+    try:
+        if sys.version_info >= (3, 14):
+            from annotationlib import Format
+
+            signature = inspect.signature(cls.data, annotation_format=Format.STRING)
+        else:
+            signature = inspect.signature(cls.data)
+        if isinstance(inspect.getattr_static(cls, "data"), (staticmethod, classmethod)):
+            signature.bind()
+        else:
+            signature.bind(None)
+    except (TypeError, ValueError):
+        raise ReaderContractError(f"{cls.__name__}.data: expected data(self)") from None
+
+    for method in _ALLOWED_ARITY:
+        if inspect.getattr_static(cls, method) is getattr(Reader, method):
             continue
-        _check_signature(cls, method, function, arity)
-        _lint(cls, method, function)
-        _check_assignments(cls, method, function)
+        tree = _method_tree(cls, method)
+        _lint(cls, method, tree)
+        _check_assignments(cls, method, tree)
 
-    cls.__reader_checked__ = True
 
+def reader(cls):
+    """Compatibility decorator. Reader subclasses are already checked automatically."""
+    if not isinstance(cls, type) or not issubclass(cls, Reader):
+        raise TypeError(f"@reader expects a Reader subclass, got {cls!r}")
     return cls
