@@ -213,14 +213,13 @@ Our `TObjArrayReader` declares an offsets buffer and one child reader, and decod
 ```{code-block} python
 ---
 lineno-start: 1
-emphasize-lines: 8-9
+emphasize-lines: 7-8
 ---
 import numpy as np
 
-from uproot_custom.detree import Buffer, Child, Reader, reader
+from uproot_custom.detree import Buffer, Child, Reader
 
 
-@reader
 class TObjArrayReader(Reader):
     offsets = Buffer("q", init=(0,), kind="offsets")
     element = Child()

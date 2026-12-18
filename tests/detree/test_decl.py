@@ -1,5 +1,5 @@
 """
-The declarative reader contract: fields, defaults, and the @reader checks.
+The declarative reader contract: fields, defaults, and automatic validation.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from uproot_custom.detree.decl import (
 )
 
 
-@reader
 class _Limited(Reader):
     level = Const(0, type=int, ge=0, le=4)
     values = Buffer("i")
@@ -31,7 +30,6 @@ class _Limited(Reader):
         return np.asarray(self.values)
 
 
-@reader
 class _Choice(Reader):
     mode = Const("a", type=str, choices=("a", "b"))
     values = Buffer("i")
@@ -43,7 +41,6 @@ class _Choice(Reader):
         return np.asarray(self.values)
 
 
-@reader
 class _Counter(Reader):
     step = Const(1, type=int)
     seen = State(int, 0)
@@ -57,7 +54,6 @@ class _Counter(Reader):
         return np.asarray(self.values), self.seen
 
 
-@reader
 class _Required(Reader):
     typecode = Const(type=str, choices=("b", "B", "h", "H", "i", "I", "q", "Q", "f", "d"))
     values = Buffer(from_const="typecode")
@@ -69,7 +65,7 @@ class _Required(Reader):
         return np.asarray(self.values)
 
 
-class _Undecorated(Reader):
+class _IntReader(Reader):
     values = Buffer("i")
 
     def read(self, stream):
@@ -197,7 +193,6 @@ def test_state_accepts_a_name_slot():
         def data(self):
             return None
 
-    _Named = reader(_Named)
     named = _Named("n")
     assert named.name is None
     named.name = "x"
@@ -225,11 +220,10 @@ def test_describe_reader_is_stable_across_equal_trees():
     assert first == second
 
 
-# -- the @reader checks --------------------------------------------------------
+# -- class definition checks --------------------------------------------------------
 def test_reader_rejects_an_overridden_init():
     with pytest.raises(ReaderContractError, match="do not override __init__"):
 
-        @reader
         class _WithInit(Reader):
             values = Buffer("i")
 
@@ -245,16 +239,21 @@ def test_reader_rejects_an_overridden_init():
 
 def test_reader_requires_read_and_data():
     with pytest.raises(ReaderContractError, match="must define read"):
-        reader(type("_NoRead", (Reader,), {"data": lambda self: None}))
+
+        class _NoRead(Reader):
+            def data(self):
+                return None
 
     with pytest.raises(ReaderContractError, match="must define data"):
-        reader(type("_NoData", (Reader,), {"read": lambda self, stream: None}))
+
+        class _NoData(Reader):
+            def read(self, stream):
+                pass
 
 
 def test_reader_rejects_an_assignment_to_a_plain_attribute():
     with pytest.raises(ReaderContractError, match="self.other is assigned"):
 
-        @reader
         class _BadAssign(Reader):
             values = Buffer("i")
 
@@ -268,7 +267,6 @@ def test_reader_rejects_an_assignment_to_a_plain_attribute():
 def test_reader_rejects_a_banned_ast_node():
     with pytest.raises(ReaderContractError, match="ListComp"):
 
-        @reader
         class _Banned(Reader):
             values = Buffer("i")
 
@@ -280,7 +278,6 @@ def test_reader_rejects_a_banned_ast_node():
 
 
 def test_a_counted_region_is_the_only_with_a_read_path_may_use():
-    @reader
     class _Counted(Reader):
         values = Buffer("i")
 
@@ -297,7 +294,6 @@ def test_a_counted_region_is_the_only_with_a_read_path_may_use():
 def test_reader_rejects_any_other_with():
     with pytest.raises(ReaderContractError, match="With"):
 
-        @reader
         class _WithFile(Reader):
             values = Buffer("i")
 
@@ -312,7 +308,6 @@ def test_reader_rejects_any_other_with():
 def test_reader_rejects_a_counted_with_that_binds_a_name():
     with pytest.raises(ReaderContractError, match="With"):
 
-        @reader
         class _WithAs(Reader):
             values = Buffer("i")
 
@@ -327,7 +322,6 @@ def test_reader_rejects_a_counted_with_that_binds_a_name():
 def test_reader_rejects_a_child_held_as_a_class_attribute():
     with pytest.raises(ReaderContractError, match="sub-reader is a field"):
 
-        @reader
         class _HeldChild(Reader):
             element = PrimitiveReader("e", typecode="i")
 
@@ -338,9 +332,117 @@ def test_reader_rejects_a_child_held_as_a_class_attribute():
                 return None
 
 
-def test_a_decorated_reader_is_marked_compilable():
-    assert type(PrimitiveReader("p", typecode="i")).__dict__.get("__reader_checked__") is True
+def test_reader_decorator_is_optional_and_preserves_the_class():
+    assert _IntReader.__dict__["__reader_checked__"] is True
+    assert reader(_IntReader) is _IntReader
+    with pytest.raises(TypeError, match="expects a Reader subclass"):
+        reader(object)
 
 
-def test_an_undecorated_reader_is_not_marked():
-    assert _Undecorated.__dict__.get("__reader_checked__", False) is False
+def test_abstract_status_is_local_to_one_class():
+    class _Base(_IntReader, abstract=True):
+        pass
+
+    with pytest.raises(ReaderContractError, match="cannot instantiate abstract reader"):
+        _Base("x")
+
+    class _Concrete(_Base):
+        pass
+
+    assert _Concrete("x").values.typecode == "i"
+
+
+def test_inherited_methods_are_checked_against_the_concrete_fields():
+    class _Base(Reader, abstract=True):
+        def read(self, stream):
+            self.n = stream.read_int32()
+
+    class _Valid(_Base):
+        n = State(int, 0)
+
+        def data(self):
+            return self.n
+
+    assert _Valid("x").data() == 0
+
+    with pytest.raises(ReaderContractError, match=r"_Invalid.read: self.n is assigned"):
+
+        class _Invalid(_Base):
+            def data(self):
+                return None
+
+
+def test_reader_checks_the_resolved_method_signature():
+    class _Base(Reader, abstract=True):
+        def read(self, source):
+            pass
+
+    with pytest.raises(ReaderContractError, match="_Inherited.read: second argument"):
+
+        class _Inherited(_Base):
+            def data(self):
+                return None
+
+    class _Overridden(_Base):
+        def read(self, stream):
+            pass
+
+        def data(self):
+            return None
+
+    assert _Overridden("x").data() is None
+
+
+def test_reader_checks_inherited_optional_entry_points():
+    class _Base(_IntReader, abstract=True):
+        def read_many(self, stream, count):
+            raise RuntimeError()
+
+    with pytest.raises(ReaderContractError, match="_Derived.read_many: .*Raise"):
+
+        class _Derived(_Base):
+            pass
+
+
+def test_reader_rejects_extra_or_misplaced_parameters():
+    def keyword_only(self, stream, *, required):
+        pass
+
+    def vararg(self, stream, *args):
+        pass
+
+    def kwargs(self, stream, **kwargs):
+        pass
+
+    def positional_only(extra, /, self, stream):
+        pass
+
+    def wrong_receiver(other, stream):
+        pass
+
+    def missing_count(self, stream):
+        pass
+
+    for method in (keyword_only, vararg, kwargs, positional_only, wrong_receiver):
+        with pytest.raises(ReaderContractError, match=r"Bad.read: expected \(self, stream\)"):
+            type("Bad", (_IntReader,), {"read": method})
+
+    with pytest.raises(ReaderContractError, match="Bad.read_many: expected"):
+        type("Bad", (_IntReader,), {"read_many": missing_count})
+
+
+def test_reader_rejects_a_static_read():
+    with pytest.raises(ReaderContractError, match="instance method"):
+
+        class _Static(_IntReader):
+            @staticmethod
+            def read(self, stream):
+                pass
+
+
+def test_data_must_be_callable_without_extra_arguments():
+    with pytest.raises(ReaderContractError, match="_Bad.data: expected"):
+
+        class _Bad(_IntReader):
+            def data(self, *, required):
+                return required

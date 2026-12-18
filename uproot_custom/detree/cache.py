@@ -35,10 +35,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:  # a reader appears only in annotations
-    from uproot_custom.detree.decl import Reader
+from uproot_custom.detree.decl import Reader
 
 _CACHE: dict[str, bytes] = {}
 
@@ -353,11 +351,9 @@ def _reader_sources(reader: Reader) -> list[str]:
     """
     The source files that decide one reader tree's module, sorted and unique.
 
-    Every class on a reader's MRO counts, not only the concrete one: a reader
-    may inherit a method from a base class, and the frontend compiles with
-    `inspect.getsource` of the method, which resolves to the class that defines
-    it.  A base class in another file changes the module just as much as the
-    concrete class does.
+    A reader can inherit a method from any class on its MRO. The compiler
+    uses the syntax tree of that method, so a change to the base class in
+    another file can change the module.
     """
     from uproot_custom.detree.compiler.frontend import _reader_children
 

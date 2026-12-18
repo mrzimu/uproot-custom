@@ -111,14 +111,13 @@ We implement a Detree reader named `OverrideStreamerReader`:
 ```{code-block} python
 ---
 lineno-start: 1
-emphasize-lines: 9-12
+emphasize-lines: 7-8,10-12
 ---
 import numpy as np
 
-from uproot_custom.detree import Buffer, Reader, reader
+from uproot_custom.detree import Buffer, Reader
 
 
-@reader
 class OverrideStreamerReader(Reader):
     m_ints = Buffer("i")      # int32
     m_doubles = Buffer("d")   # float64

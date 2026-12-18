@@ -358,8 +358,7 @@ def test_the_key_covers_the_source_of_the_reader(monkeypatch):
 
 def test_the_key_covers_a_base_class_in_another_module(tmp_path, monkeypatch):
     """
-    A reader may inherit `read`, and the frontend compiles `inspect.getsource`
-    of the method, which resolves to the class that defines it.
+    A reader can inherit `read` from a base class in another source file.
     """
     monkeypatch.syspath_prepend(str(tmp_path))
     base = tmp_path / "cache_test_base.py"

@@ -30,7 +30,7 @@ from uproot_custom.consts import (
     kStreamedMemberwise,
 )
 from uproot_custom.detree import interp
-from uproot_custom.detree.decl import Buffer, Child, Reader, State, reader
+from uproot_custom.detree.decl import Buffer, Child, Reader, State
 from uproot_custom.detree.run import read_data
 
 
@@ -142,7 +142,6 @@ def test_a_discarded_read_still_consumes_its_bytes():
     # `stream.read_TString()` on a bare statement is how a reader skips a name
     # it does not keep. The compiled path once dropped such a read, so the
     # counted region ended one byte short of its `fNBytes`.
-    @reader
     class _Discarding(Reader):
         value: Buffer = Buffer("i")
 
@@ -577,7 +576,6 @@ def test_any_class():
 
 
 # -- counted regions -----------------------------------------------------------
-@reader
 class _CountedIntReader(Reader):
     """
     One `int32` inside a region framed by its byte count.
@@ -629,7 +627,6 @@ class _TStringValueReader(python.IReader):
         return self.value
 
 
-@reader
 class _TStringSlotReader(Reader):
     """
     One `TString`, kept in a name slot so `data` can return it.
@@ -692,7 +689,6 @@ class _SkipTStringValueReader(python.IReader):
         return np.asarray(self.values)
 
 
-@reader
 class _SkipTStringReader(Reader):
     """
     A `TString` between two values, skipped instead of decoded.
@@ -788,7 +784,6 @@ def test_any_pointer_back_reference():
     )
 
 
-@reader
 class _TwoByte(Reader):
     """
     `read`, `read_bare` and `read_many` all consume different widths.
@@ -817,7 +812,6 @@ class _TwoByte(Reader):
         return np.asarray(self.seen)
 
 
-@reader
 class _Run(Reader):
     """
     A count and then a bare run of `_TwoByte`.

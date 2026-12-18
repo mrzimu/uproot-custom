@@ -18,15 +18,14 @@ A Detree reader is written in Python but never runs as Python: the compiler turn
 
 ## Declaring a reader
 
-A Detree reader is a class decorated with `@reader` that inherits from `Reader`:
+Inherit from `Reader` to declare a Detree reader. The base class collects fields and validates the class automatically. Existing code can keep `@reader` or remove it along with the `reader` import.
 
 ```python
 import numpy as np
 
-from uproot_custom.detree import Buffer, Reader, reader
+from uproot_custom.detree import Buffer, Reader
 
 
-@reader
 class IntListReader(Reader):
     """
     A `uint32` count followed by that many `int32` values.
@@ -60,17 +59,39 @@ class IntListReader(Reader):
 
 ### The reader contract
 
-The `@reader` decorator checks the following at class definition time:
+When you define a concrete subclass, `Reader` checks the methods it will use, including inherited implementations. It parses the source of each read method once and shares the syntax tree with the compiler. Keep the methods in a `.py` file so their source is available.
 
-- the class is defined in a `.py` file — the compiler re-reads its source, so a class typed into a notebook or a REPL is refused;
-- no `__init__`; declare fields instead and pass values as keyword arguments, e.g. `TArrayReader(name, typecode="d")` for a reader whose `typecode` is a `Const` field;
-- `read(self, stream)` and `data(self)` are required; `read_many`, `read_until`, and `read_many_memberwise` take `(self, stream, argument)` and default to loops over `read`, except `read_many_memberwise` (see below);
-- `read_bare(self, stream)` and `read_many_bare(self, stream, count)` are the nested forms: an element that sits inside another element has no header of its own, so override them when a reader can carry one. Their defaults are loops over `read_bare`, and the compiler emits the same default;
-- the second parameter is named `stream`;
-- field names do not start with `_`, are not inherited and overridden, and do not collide with the method names;
-- a read path assigns only to declared `State` fields (or `stream.cursor`); a plain attribute is invisible to the compiled code, and a `Const` cannot be written.
+- Declare fields instead of overriding `__init__`. Supply field values by name, as in `TArrayReader(name, typecode="d")`.
+- Implement `read(self, stream)` and `data(self)`. The latter runs as Python and must be callable as `reader.data()`.
+- Use `read_bare(self, stream)` for a nested element without its own header. By default it delegates to `read`.
+- The other entry points take `(self, stream, argument)`. By default, `read_many` and `read_until` loop over `read`, and `read_many_bare` loops over `read_bare`.
+- Compiled methods must be instance methods. Name the first two parameters `self` and `stream`. Use ordinary positional parameters. Positional-only parameters, keyword-only parameters, `*args` and `**kwargs` are unsupported.
+- Field names cannot start with `_`, override inherited fields or collide with entry point names or `data`.
+- Assign only to declared `State` fields or `stream.cursor` on the read path. A plain attribute is invisible to the compiled code, and a `Const` cannot be written.
 
 Implement `read_many_memberwise` when the reader can appear in a memberwise-stored container (an element of `vector<T>`, or a key or value of `map<K, V>`). The default one throws at run time rather than silently reading the wrong bytes.
+
+### Abstract readers
+
+Declare an intermediate class with `abstract=True` when it supplies only part of a reader. This is also how to migrate an incomplete base class that previously omitted `@reader`.
+
+```python
+from uproot_custom.detree import Buffer, Reader
+
+
+class IntBuffer(Reader, abstract=True):
+    values = Buffer("i")
+
+    def data(self):
+        return self.values
+
+
+class IntReader(IntBuffer):
+    def read(self, stream):
+        self.values.append(stream.read_int32())
+```
+
+An abstract reader collects fields but cannot be instantiated. Each subclass is concrete by default. Mark every incomplete intermediate class with `abstract=True`. The concrete class checks inherited methods against its own fields, so a base method can refer to a `State` declared by the subclass.
 
 ## The compilable subset
 
@@ -108,7 +129,9 @@ A construct outside the subset fails with `ReaderContractError` (when the class 
 A ROOT object framed by its byte count declares how many bytes follow it. Write the frame as a `with` block and the machine checks where it ends:
 
 ```python
-@reader
+from uproot_custom.detree import ChildList, Reader
+
+
 class TSimpleObjectReader(Reader):
     elements = ChildList()
 
@@ -119,6 +142,9 @@ class TSimpleObjectReader(Reader):
                 stream.skip(4)
             for element in self.elements:
                 element.read(stream)
+
+    def data(self):
+        return [element.data() for element in self.elements]
 ```
 
 The block compiles to `FNB_BEGIN` and `FNB_END`: the machine reads the masked `fNBytes`, keeps the end position on a stack of its own, and fails the run when the cursor is somewhere else at the end of the block. The message names your reader, and the machine appends both positions.
@@ -193,8 +219,8 @@ The reader itself is rebuilt per basket, and a fresh machine is built from the c
 
 | Error | Raised when |
 | ----- | ----------- |
-| `ReaderContractError` | a `@reader` class breaks the contract, or is defined outside a `.py` file. The check runs when the class is defined, so it surfaces as an import error |
-| `UnsupportedNode` | a compiled method uses a construct outside the subset, or `build_detree_reader` returned a class without `@reader`; the message names the method and line |
+| `ReaderContractError` | a class breaks the reader contract at definition time, method source is unavailable, or code tries to instantiate an abstract reader |
+| `UnsupportedNode` | a method uses a construct outside the compilable subset, a helper has an unsupported signature, or the compiler received an invalid reader |
 | `NotImplementedError` | the selected backend's `build_*_reader` method is missing |
 | `detree.spec.errors.AssertionFailed` | an `assert` in a read path failed, or a counted region did not end where its `fNBytes` said. The machine appends `(expected N, got M)` to a frame message; the rest is yours. The exception also carries `function`, `ip` and `cursor` |
 | `detree.spec.errors.InvalidByteCount` | a byte count was read that lacks `kByteCountMask` — the read is out of step with the bytes, usually one field too early or too late |
